@@ -7,7 +7,7 @@ import {StrategyFactory} from "../src/StrategyFactory.sol";
 
 contract Deploy is Script {
     address public constant DEFAULT_ROUTER =
-        0xE592427A0AEce92De3Edee1F18E0157C05861564;
+        0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418;
 
     function run() external returns (StrategyFactory factory) {
         uint256 privateKey = vm.envUint("PRIVATE_KEY");

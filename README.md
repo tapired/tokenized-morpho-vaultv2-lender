@@ -113,6 +113,39 @@ The generated report will be in `coverage-report/index.html`.
 
 ### Deployment
 
+#### Base reward swaps
+
+The factory's `newStrategy(asset, name, morphoVaultV2, router)` call must receive
+the actual Morpho Vault V2 address and the Base Slipstream router
+`0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418`. The deployment script only
+deploys the factory; its `DEFAULT_ROUTER` constant is printed for reference.
+For the Re7 Venice ecosystem USDC vault, `morphoVaultV2` is
+`0xcC4e96a59599A121014CB3351eaAc44020ACeD29` and `asset` is Base USDC
+`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`.
+
+For a USDC strategy selling VVV, management must configure the direct pool and
+reward token after accepting management:
+
+```solidity
+strategy.setTickSpacing(VVV, USDC, 50);
+strategy.addRewardToken(VVV);
+strategy.setMinAmountToSell(VVV, minimumVVVBalance);
+strategy.setMinAssetOutPer1e18Reward(VVV, minimumUSDCUnitsPerVVV);
+```
+
+`minimumUSDCUnitsPerVVV` is in raw USDC units per `1e18` raw VVV units. Set a
+conservative price floor and update it as needed. A zero value leaves automatic
+selling disabled for that token. Keeper calls to `manualSellRewards` must pass a
+nonzero minimum USDC output for the specific sale.
+
+The Base integration tests use the real VVV/USDC Slipstream pool and the Re7
+vault at pinned block `67,709,465`:
+
+```sh
+BASE_RPC_URL=<Base RPC URL> forge test --match-contract SlipstreamBaseTest -vv
+BASE_RPC_URL=<Base RPC URL> forge test --match-contract RealMorphoVaultBaseTest -vv
+```
+
 #### Contract Verification
 
 Once the Strategy is fully deployed and verified, you will need to verify the TokenizedStrategy functions. To do this, navigate to the /#code page on Etherscan.
