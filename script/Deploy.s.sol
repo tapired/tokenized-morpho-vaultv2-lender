@@ -10,6 +10,7 @@ contract Deploy is Script {
         0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418;
 
     function run() external returns (StrategyFactory factory) {
+        require(block.chainid == 8453, "Base only");
         uint256 privateKey = vm.envUint("PRIVATE_KEY");
         address management = vm.envAddress("MANAGEMENT");
         address performanceFeeRecipient = vm.envAddress(
@@ -17,6 +18,13 @@ contract Deploy is Script {
         );
         address keeper = vm.envAddress("KEEPER");
         address emergencyAdmin = vm.envAddress("EMERGENCY_ADMIN");
+        require(
+            management != address(0) &&
+                performanceFeeRecipient != address(0) &&
+                keeper != address(0) &&
+                emergencyAdmin != address(0),
+            "zero role"
+        );
 
         vm.startBroadcast(privateKey);
 
