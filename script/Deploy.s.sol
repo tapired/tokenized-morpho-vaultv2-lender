@@ -11,7 +11,7 @@ contract Deploy is Script {
 
     function run() external returns (StrategyFactory factory) {
         require(block.chainid == 8453, "Base only");
-        uint256 privateKey = vm.envUint("PRIVATE_KEY");
+        uint256 privateKey = vm.envUint("PRIVATE_KEY_DEPLOYER");
         address management = vm.envAddress("MANAGEMENT");
         address performanceFeeRecipient = vm.envAddress(
             "PERFORMANCE_FEE_RECIPIENT"
