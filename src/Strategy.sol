@@ -5,26 +5,23 @@ import {BaseStrategy, ERC20} from "@tokenized-strategy/BaseStrategy.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Base4626Compounder, Math} from "@periphery/Bases/4626Compounder/Base4626Compounder.sol";
 import {AuctionSwapper, Auction} from "@periphery/swappers/AuctionSwapper.sol";
-import {UniswapV3Swapper} from "@periphery/swappers/UniswapV3Swapper.sol";
+import {SlipstreamSwapper} from "@periphery/swappers/SlipstreamSwapper.sol";
 import {IMerklDistributor} from "./interfaces/IMerklDistributor.sol";
 import {MorphoVaultV2Limits} from "./MorphoVaultV2Limits.sol";
 
 /// @title Morpho Vault V2 Lender
 /// @notice Yearn V3 strategy that deposits into a Morpho Vault V2 and compounds rewards.
 contract MorphoVaultV2Lender is
-    UniswapV3Swapper,
+    SlipstreamSwapper,
     AuctionSwapper,
     Base4626Compounder
 {
     using SafeERC20 for ERC20;
 
-    /// @notice Whether deposits are open to all users.
-    bool public open;
-    /// @notice Per-user allowlist used while deposits are closed.
-    mapping(address => bool) public allowed;
-
     /// @notice Reward tokens the strategy is configured to earn.
     address[] public rewardTokens;
+    /// @notice Minimum asset units received per 1e18 raw reward token units sold.
+    mapping(address => uint256) public minAssetOutPer1e18Reward;
     /// @notice Helper contract used to compute realistic Morpho limits.
     MorphoVaultV2Limits public limits;
 
@@ -45,6 +42,7 @@ contract MorphoVaultV2Lender is
         address _router,
         address _limits
     ) Base4626Compounder(_asset, _name, _morphoVaultV2) {
+        require(_router != address(0), "zero router");
         router = _router;
         limits = MorphoVaultV2Limits(_limits);
     }
@@ -128,6 +126,14 @@ contract MorphoVaultV2Lender is
         return _kickAuction(_from);
     }
 
+    /// @notice Tokens that must never be sent to an auction.
+    function protectedTokens() public view override returns (address[] memory tokens) {
+        tokens = new address[](3);
+        tokens[0] = address(asset);
+        tokens[1] = address(vault);
+        tokens[2] = address(this);
+    }
+
     /**
      * @notice Claims rewards from Merkl distributor
      * @param users Recipients of tokens
@@ -145,32 +151,40 @@ contract MorphoVaultV2Lender is
     }
 
     ////////////////////////////////
-    // UniswapV3Swapper implementation
+    // SlipstreamSwapper implementation
     ////////////////////////////////
 
-    /// @notice Sets the Uniswap V3 fee tier used for a token pair.
+    /// @notice Sets the Slipstream tick spacing used for a token pair.
     /// @param _token0 The first token of the pair.
     /// @param _token1 The second token of the pair.
-    /// @param _fee The Uniswap V3 fee tier.
-    function setUniFees(
+    /// @param _tickSpacing The pool tick spacing, or zero to remove a direct route.
+    function setTickSpacing(
         address _token0,
         address _token1,
-        uint24 _fee
+        int24 _tickSpacing
     ) external onlyManagement {
-        _setUniFees(_token0, _token1, _fee);
+        _setTickSpacing(_token0, _token1, _tickSpacing);
     }
 
     /// @notice Sets the base token used by the swapper.
     /// @param _base The base token address.
     function setBase(address _base) external onlyManagement {
+        require(_base != address(0), "zero base");
         base = _base;
+    }
+
+    /// @notice Sets the minimum asset output for automatic reward sales.
+    /// @dev Zero disables automatic swaps for this reward. The value is in asset
+    ///      base units per 1e18 raw reward token units (VVV has 18 decimals).
+    function setMinAssetOutPer1e18Reward(address _rewardToken, uint256 _minOut) external onlyManagement {
+        minAssetOutPer1e18Reward[_rewardToken] = _minOut;
     }
 
     /// @notice Adds a reward token that can be liquidated by the strategy.
     /// @param _rewardToken The reward token address.
     function addRewardToken(address _rewardToken) external onlyManagement {
         require(
-            _rewardToken != address(asset) && _rewardToken != address(vault),
+            _rewardToken != address(asset) && _rewardToken != address(vault) && _rewardToken != address(this),
             "Invalid reward token"
         );
         rewardTokens.push(_rewardToken);
@@ -192,31 +206,30 @@ contract MorphoVaultV2Lender is
         if (!useAuction) {
             for (uint256 i = 0; i < rewardTokens.length; ++i) {
                 address rewardToken = rewardTokens[i];
-                // rewards will be in the contract no need to claim
-                _swapFrom(
-                    rewardToken,
-                    address(asset),
-                    ERC20(rewardToken).balanceOf(address(this)),
-                    0
-                );
+                uint256 amountIn = ERC20(rewardToken).balanceOf(address(this));
+                uint256 floor = minAssetOutPer1e18Reward[rewardToken];
+                if (amountIn == 0 || floor == 0) continue;
+                uint256 minOut = Math.mulDiv(amountIn, floor, 1e18, Math.Rounding.Up);
+                _swapFrom(rewardToken, address(asset), amountIn, minOut);
             }
         }
     }
 
-    // if we need to selll specific amount of a reward token
-    // no need to check if reward token is in the array or not, just checking it's not asset or vault is enough
     /// @notice Sells a specific reward token amount through the configured swap path.
     /// @param _rewardToken The reward token address.
     /// @param _amount The amount of reward token to sell.
+    /// @param _minAmountOut Minimum asset units that must be received.
     function manualSellRewards(
         address _rewardToken,
-        uint256 _amount
+        uint256 _amount,
+        uint256 _minAmountOut
     ) external onlyKeepers {
         require(
-            _rewardToken != address(asset) && _rewardToken != address(vault),
+            _rewardToken != address(asset) && _rewardToken != address(vault) && _rewardToken != address(this),
             "Invalid reward token"
         );
-        _swapFrom(_rewardToken, address(asset), _amount, 0);
+        require(_minAmountOut != 0, "zero min out");
+        _swapFrom(_rewardToken, address(asset), _amount, _minAmountOut);
     }
 
     ////////////////////////////////
@@ -224,27 +237,13 @@ contract MorphoVaultV2Lender is
     ////////////////////////////////
 
     /// @notice Sets the minimum reward balance required before selling.
+    /// @param _rewardToken The reward token whose threshold is being set.
     /// @param _minAmountToSell The minimum amount required to trigger selling.
     function setMinAmountToSell(
+        address _rewardToken,
         uint256 _minAmountToSell
     ) external onlyManagement {
-        minAmountToSell = _minAmountToSell;
+        _setMinAmountToSell(_rewardToken, _minAmountToSell);
     }
 
-    ////////////////////////////////
-    // Access control Implementation
-    ////////////////////////////////
-
-    /// @notice Opens or closes deposits for non-allowlisted users.
-    /// @param _open Whether deposits are open to everyone.
-    function setOpen(bool _open) external onlyManagement {
-        open = _open;
-    }
-
-    /// @notice Updates the per-user allowlist for deposits while closed.
-    /// @param _user The user whose allowlist status is being changed.
-    /// @param _allowed Whether the user is allowed to deposit while closed.
-    function setAllowed(address _user, bool _allowed) external onlyManagement {
-        allowed[_user] = _allowed;
-    }
 }
